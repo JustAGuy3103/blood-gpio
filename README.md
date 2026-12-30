@@ -13,7 +13,7 @@ the GPIO pins of a Raspberry Pi and other Linux boards, without any C library.
 ## Library
 
 ```sh
-blood pkg add github:JustAGuy3103/blood-gpio --name gpio --tag v0.1.0 --path lib --caps fs --allow-ffi
+blood pkg add github:JustAGuy3103/blood-gpio --name gpio --tag v0.1.0 --path lib --caps Fs --allow-ffi
 ```
 
 An LED on GPIO17 that follows a button between GPIO27 and ground:
