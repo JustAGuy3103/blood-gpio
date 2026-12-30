@@ -1,0 +1,67 @@
+/// The bytes for the kernel, compared with what a C compiler makes of `linux/gpio.h`.
+/// `scripts/test-vm.sh` tests the rest with a real kernel.
+namespace gpio
+
+test "numbers of the requests" {
+    assert CHIP_INFO == 0x8044B401 && LINE_INFO == 0xC100B405 && GET_LINE == 0xC250B407
+    assert GET_VALUES == 0xC010B40E && SET_VALUES == 0xC010B40F
+}
+
+test "a request for a line" {
+    let b = line_request(17, "me", FLAG_OUTPUT | FLAG_ACTIVE_LOW, true, 5000)
+    let set = [(i, b.bytes[i]) for i in 0..592 if b.bytes[i] != 0]
+    assert set == [
+        (0, 17), // offsets[0]
+        (256, 'm'), (257, 'e'), // consumer
+        (288, 0x0A), // config.flags
+        (296, 2), // config.num_attrs
+        (320, 2), (328, 1), (336, 1), // the first state
+        (344, 3), (352, 0x88), (353, 0x13), (360, 1), // debounce
+        (560, 1), // num_lines
+    ]
+}
+
+test "a plain request has no attributes, and long names are cut" {
+    let b = line_request(0, "a name that is much longer than the kernel allows", 0, false, 0)
+    assert b.bytes[296] == 0 && b.bytes[320] == 0
+    assert b.bytes[256 + 30] != 0 && b.bytes[256 + 31] == 0
+}
+
+test "information about a line" {
+    let b = empty()
+    std.bytes.store_u32_le_slice(mut b.bytes, 64, 9)
+    std.bytes.store_u64_le_slice(mut b.bytes, 72, FLAG_USED | FLAG_OUTPUT | FLAG_PULL_UP)
+    b.bytes[0] = 'L'
+    // The name of the user fills its place completely.
+    for i in 32..64 { b.bytes[i] = 'u' }
+    let i = parse_line_info(b)
+    assert i.line == 9 && i.name == "L" && i.user.len() == 32
+    assert i.used && i.output && !i.inverted && i.pull == .Up
+}
+
+test "changes" {
+    let bytes = [0u8 for _ in 0..48]
+    std.bytes.store_u64_le_slice(mut bytes, 0, 123456789012)
+    bytes[8] = 1
+    bytes[16] = 77
+    bytes[20] = 3
+    assert parse_event(bytes) == .Some(Change { on: true, time_ns: 123456789012, number: 3 })
+    bytes[8] = 2
+    assert (parse_event(bytes) ?? Change { on: true, time_ns: 0, number: 0 }).on == false
+    assert parse_event(bytes.view_of()[0..47]) is .None
+}
+
+test "options become flags" {
+    assert input_flags(InputOptions {}) == FLAG_INPUT
+    assert input_flags(InputOptions { pull: .Up, inverted: true, watch: .Both }) == FLAG_INPUT | FLAG_PULL_UP | FLAG_ACTIVE_LOW | FLAG_RISING | FLAG_FALLING
+    assert input_flags(InputOptions { pull: .Down, watch: .TurningOn }) == FLAG_INPUT | FLAG_PULL_DOWN | FLAG_RISING
+    assert input_flags(InputOptions { pull: .Off, watch: .TurningOff }) == FLAG_INPUT | FLAG_NO_PULL | FLAG_FALLING
+    assert output_flags(OutputOptions {}) == FLAG_OUTPUT
+    assert output_flags(OutputOptions { inverted: true, open_drain: true }) == FLAG_OUTPUT | FLAG_ACTIVE_LOW | FLAG_OPEN_DRAIN
+}
+
+test "errors and chip names" {
+    assert error_from(EACCES, "x").kind == .Denied && error_from(ENXIO, "x").kind == .Unsupported && error_from(5, "x").kind == .System
+    assert chip_number("gpiochip12") == .Some(12)
+    assert chip_number("gpiochip") is .None && chip_number("gpio1") is .None
+}

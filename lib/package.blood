@@ -1,0 +1,8 @@
+/// Switch and read the pins of a Raspberry Pi and other Linux boards.
+Package {
+    name: "gpio"
+    version: "0.1.0"
+    caps: [.Fs]
+    deps: []
+    ffi: Ffi { symbols: ["open", "close", "read", "poll", "ioctl"] }
+}

@@ -1,0 +1,188 @@
+/// `gpio list`, `gpio read`, `gpio set`, `gpio blink` and `gpio watch`.
+namespace gpio_cli
+
+/// Look at, read and switch GPIO lines.
+@derive(cli.Command)
+@cli.Command(name: "gpio", version: "0.1.0", after_help: "A chip is a name such as gpiochip0, a line is a number or a name such as GPIO17.\nExit codes: 0 done, 1 no chip found, 2 failed.")
+pub enum Args {
+    @cli.Command(help: "Show all chips and lines. This changes nothing")
+    List,
+    @cli.Command(help: "Show whether a line is on, without changing its direction")
+    Read {
+        @cli.Command(positional: true, help: "The chip")
+        chip: str,
+        @cli.Command(positional: true, help: "The line")
+        line: str,
+    },
+    @cli.Command(help: "Switch a line on or off and hold it until Ctrl+C")
+    Set {
+        @cli.Command(positional: true, help: "The chip")
+        chip: str,
+        @cli.Command(positional: true, help: "The line")
+        line: str,
+        @cli.Command(positional: true, help: "on or off")
+        state: str,
+        @cli.Command(help: "Stop after this many milliseconds")
+        ms: u32 = 0,
+        @cli.Command(help: "On means low voltage")
+        inverted: bool,
+    },
+    @cli.Command(help: "Switch a line on and off again and again, for example an LED")
+    Blink {
+        @cli.Command(positional: true, help: "The chip")
+        chip: str,
+        @cli.Command(positional: true, help: "The line")
+        line: str,
+        @cli.Command(help: "How long it stays on and off, in milliseconds")
+        ms: u32 = 500,
+        @cli.Command(help: "Stop after switching on this many times")
+        count: u32 = 0,
+    },
+    @cli.Command(help: "Show every change of a line until Ctrl+C")
+    Watch {
+        @cli.Command(positional: true, help: "The chip")
+        chip: str,
+        @cli.Command(positional: true, help: "The line")
+        line: str,
+        @cli.Command(help: "Stop after this many changes")
+        count: u32 = 0,
+        @cli.Command(help: "Ignore changes shorter than this many milliseconds")
+        debounce: u32 = 0,
+        @cli.Command(help: "What an open line reads: up, down, off or unchanged")
+        pull: str = "unchanged",
+        @cli.Command(help: "On means low voltage")
+        inverted: bool,
+    },
+}
+
+priv const HOUR: std.time.Duration = std.time.Duration { ns: 3_600_000_000_000 }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    provide { gpio.Kernel } {
+        let args = try cli.parse<Args>(std.os.args())
+        match args {
+            .Ok(a) => run(a),
+            .Err(u) => cli.report(u),
+        }
+    }
+}
+
+priv fn run(args: Args) -> u8 needs { gpio.Kernel, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    try {
+        match args {
+            .List => return list()?,
+            .Read { chip, line } => {
+                let c = gpio.open(chip)?
+                defer (move c).close()
+                say(on_off(c.read(number(c, line)?)?))?
+            },
+            .Set { chip, line, state, ms, inverted } => {
+                let on = parse_state(state)?
+                let c = gpio.open(chip)?
+                defer (move c).close()
+                let output = c.output(number(c, line)?, gpio.OutputOptions { on, inverted })?
+                defer (move output).close()
+                if ms > 0 { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) } else { while true { std.sys.Clock.sleep(HOUR) } }
+            },
+            .Blink { chip, line, ms, count } => {
+                let c = gpio.open(chip)?
+                defer (move c).close()
+                let output = c.output(number(c, line)?, gpio.OutputOptions {})?
+                defer (move output).close()
+                let done: u32 = 0
+                while count == 0 || done < count {
+                    for on in [true, false] {
+                        output.set(on)?
+                        std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+                    }
+                    done += 1
+                }
+            },
+            .Watch { chip, line, count, debounce, pull, inverted } => {
+                let options = gpio.InputOptions { pull: parse_pull(pull)?, inverted, watch: .Both, debounce: std.time.millis(debounce.to_i64()) }
+                let c = gpio.open(chip)?
+                defer (move c).close()
+                let input = c.input(number(c, line)?, options)?
+                defer (move input).close()
+                say(on_off(input.is_on()?))?
+                let seen: u32 = 0
+                while count == 0 || seen < count {
+                    if input.wait(HOUR)? is .Some(change) {
+                        say(on_off(change.on))?
+                        seen += 1
+                    }
+                }
+            },
+        }
+        0
+    } catch {
+        gpio.Error { message, .. } => failed(message),
+        std.sys.IoError { path, kind } => failed("$path: ${std.sys.IoKind.message(kind)}"),
+    }
+}
+
+priv fn list() -> u8 needs { gpio.Kernel, std.sys.Fs, std.sys.Stdio } fails { gpio.Error, std.sys.IoError } {
+    let names = gpio.chips()?
+    if names.is_empty() {
+        std.sys.Stdio.eprintln("gpio: this computer has no GPIO chip")
+        return 1
+    }
+    for name in names {
+        let c = gpio.open(name)?
+        defer (move c).close()
+        say("${c.name}  ${c.label}  ${c.lines} lines")?
+        for line in 0..c.lines { say("  ${describe(c.info(line)?)}")? }
+    }
+    0
+}
+
+priv fn describe(i: gpio.LineInfo) -> str {
+    let parts: Vec<str> = ["${i.line}"]
+    if !i.name.is_empty() { parts.push(i.name.clone()) }
+    parts.push(if i.output { "output" } else { "input" })
+    if i.inverted { parts.push("inverted") }
+    match i.pull {
+        .Unchanged => {},
+        .Up => parts.push("pull up"),
+        .Down => parts.push("pull down"),
+        .Off => parts.push("no pull"),
+    }
+    if i.used { parts.push(if i.user.is_empty() { "in use" } else { "in use by ${i.user}" }) }
+    std.text.join(parts, "  ")
+}
+
+/// A line is given by its number or its name.
+priv fn number(c: gpio.Chip, line: str) -> u32 needs { gpio.Kernel } fails { gpio.Error } {
+    let n: Option<u32> = try std.num.parse_u32(line)
+    match n {
+        .Some(n) => n,
+        .None => c.find(line)?,
+    }
+}
+
+priv fn parse_state(state: str) -> bool fails { gpio.Error } {
+    match state {
+        "on" => true,
+        "off" => false,
+        _ => fail gpio.Error { kind: .NotFound, message: "the state is on or off, not $state" },
+    }
+}
+
+priv fn parse_pull(pull: str) -> gpio.Pull fails { gpio.Error } {
+    match pull {
+        "unchanged" => .Unchanged,
+        "up" => .Up,
+        "down" => .Down,
+        "off" => .Off,
+        _ => fail gpio.Error { kind: .NotFound, message: "--pull is up, down, off or unchanged, not $pull" },
+    }
+}
+
+priv fn on_off(on: bool) -> str { if on { "on" } else { "off" } }
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+priv fn failed(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("gpio: $message")
+    2
+}

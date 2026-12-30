@@ -1,0 +1,94 @@
+#!/bin/busybox sh
+# Runs inside the virtual machine as its first and only program.
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+for module in configfs gpio-sim; do [ ! -e /lib/m/$module.ko ] || insmod /lib/m/$module.ko; done
+mount -t configfs configfs /sys/kernel/config
+echo "nobody:x:65534:65534::/:/bin/sh" > /etc/passwd
+
+try() { "$@" 2>&1; echo "exit $?"; }
+echo; echo "=== start"
+echo "--- no chip"
+try gpio list
+
+# A chip with 8 lines. Line 3 has a name and line 5 belongs to a driver.
+sim=/sys/kernel/config/gpio-sim/test
+mkdir -p $sim/bank/line3 $sim/bank/line5/hog
+echo 8 > $sim/bank/num_lines
+echo test-chip > $sim/bank/label
+echo BUTTON > $sim/bank/line3/name
+echo status-led > $sim/bank/line5/hog/name
+echo output-high > $sim/bank/line5/hog/direction
+echo 1 > $sim/live
+lines=/sys/devices/platform/$(cat $sim/dev_name)/$(cat $sim/bank/chip_name)
+voltage() { cat $lines/sim_gpio$1/value; }
+pull() { echo pull-$2 > $lines/sim_gpio$1/pull; }
+
+echo "--- list"
+try gpio list
+
+echo "--- read"
+try gpio read gpiochip0 0
+pull 0 up
+try gpio read /dev/gpiochip0 0
+pull 3 up
+try gpio read gpiochip0 BUTTON
+pull 3 down
+
+echo "--- set"
+gpio set gpiochip0 1 on --ms 2500 &
+sleep 1
+echo "voltage $(voltage 1)"
+gpio list | grep ' 1 '
+try gpio set gpiochip0 1 off
+try gpio read gpiochip0 1
+wait $!; echo "exit $?"
+gpio list | grep ' 1 '
+gpio set gpiochip0 2 off --inverted --ms 1000 &
+sleep 0.5
+echo "inverted voltage $(voltage 2)"
+wait $!
+
+echo "--- blink"
+gpio blink gpiochip0 4 --ms 400 --count 2 &
+sleep 0.2
+for _ in 1 2 3 4; do voltage 4; sleep 0.4; done
+wait $!; echo "exit $?"
+
+echo "--- watch"
+gpio watch gpiochip0 BUTTON --count 3 &
+sleep 0.7
+for direction in up down up; do pull 3 $direction; sleep 0.2; done
+wait $!; echo "exit $?"
+pull 3 down
+
+echo "--- watch inverted, with a pull-up"
+gpio watch gpiochip0 6 --count 2 --inverted --pull up &
+sleep 0.7
+echo "voltage $(voltage 6)"
+pull 6 down; sleep 0.2; pull 6 up
+wait $!; echo "exit $?"
+
+echo "--- debounce"
+gpio watch gpiochip0 7 --count 1 --debounce 200 >> /tmp/log &
+sleep 0.7
+pull 7 up; pull 7 down
+sleep 0.7
+echo "glitch over" >> /tmp/log
+pull 7 up
+wait $!; echo "exit $?"
+cat /tmp/log
+
+echo "--- problems"
+try gpio read gpiochip0 5
+try gpio read gpiochip0 8
+try gpio read gpiochip0 NOTHING
+try gpio read gpiochip9 0
+try gpio read /dev/null 0
+try gpio set gpiochip0 1 maybe
+chmod 600 /dev/gpiochip0
+try su nobody -c "gpio read gpiochip0 0"
+echo "=== end"
+poweroff -f

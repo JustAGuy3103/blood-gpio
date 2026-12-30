@@ -1,0 +1,8 @@
+/// The `gpio` command-line program.
+Package {
+    name: "gpio_cli"
+    version: "0.1.0"
+    entry: "gpio_cli.main"
+    caps: [.Env, .Fs, .Clock, .Stdio]
+    deps: [Dep { name: "gpio", source: .Path { path: "../lib" }, caps: [.Fs], allow_ffi: true }]
+}

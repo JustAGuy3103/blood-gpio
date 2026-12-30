@@ -1,0 +1,52 @@
+namespace gpio
+
+@derive(Copy, Eq, Show)
+pub enum ErrorKind {
+    /// There is no such chip or line.
+    NotFound,
+    /// This user must not use the chip.
+    Denied,
+    /// Another program or a driver uses the line.
+    Busy,
+    /// The hardware cannot do this, for example watch a line.
+    Unsupported,
+    /// Anything else the system reported.
+    System,
+}
+
+/// `message` is meant for people.
+@derive(Eq, Show)
+pub struct Error {
+    pub kind: ErrorKind
+    pub message: str
+}
+
+priv const ENOENT: i32 = 2
+priv const EINTR: i32 = 4
+priv const ENXIO: i32 = 6
+priv const EACCES: i32 = 13
+priv const EBUSY: i32 = 16
+priv const ENODEV: i32 = 19
+priv const EINVAL: i32 = 22
+priv const ENOTTY: i32 = 25
+priv const EOPNOTSUPP: i32 = 95
+/// Drivers let the kernel's own code for "not supported" through.
+priv const ENOTSUPP: i32 = 524
+
+priv fn error_from(code: i32, subject: str) -> Error {
+    let kind: ErrorKind = match code {
+        ENOENT | ENODEV | ENOTTY => .NotFound,
+        EACCES => .Denied,
+        EBUSY => .Busy,
+        ENXIO | EINVAL | EOPNOTSUPP | ENOTSUPP => .Unsupported,
+        _ => .System,
+    }
+    let reason = match kind {
+        .NotFound => "this is no GPIO chip",
+        .Denied => "this user must not use it, on most boards the group gpio may",
+        .Busy => "it is in use",
+        .Unsupported => "the hardware or its driver cannot do this",
+        .System => std.os.Errno { code }.message(),
+    }
+    Error { kind, message: "$subject: $reason" }
+}

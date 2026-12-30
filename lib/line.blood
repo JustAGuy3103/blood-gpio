@@ -1,0 +1,169 @@
+/// Reading and switching lines. A line belongs to the program from the moment it asks for it until
+/// it closes it.
+namespace gpio
+
+/// The weak connection that decides what an open input reads.
+@derive(Copy, Eq, Show)
+pub enum Pull {
+    /// Leave it as the board has set it.
+    Unchanged,
+    /// Reads high when nothing is connected. For a button that connects the line to ground.
+    Up,
+    /// Reads low when nothing is connected. For a button that connects the line to 3.3 V.
+    Down,
+    /// No weak connection.
+    Off,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Watch {
+    Nothing,
+    TurningOn,
+    TurningOff,
+    Both,
+}
+
+pub struct InputOptions {
+    pub pull: Pull = .Unchanged
+    /// On when the voltage is low, as for a button to ground.
+    pub inverted: bool = false
+    /// Which changes `Input.wait` reports.
+    pub watch: Watch = .Nothing
+    /// Ignore changes that last shorter than this. A button needs about 5 milliseconds.
+    pub debounce: std.time.Duration = std.time.Duration { ns: 0 }
+    /// Shown to other programs as the user of the line.
+    pub user: str = "blood-gpio"
+}
+
+pub struct OutputOptions {
+    /// The state from the first moment.
+    pub on: bool = false
+    /// On when the voltage is low, as for many relay boards.
+    pub inverted: bool = false
+    /// Only ever connect to ground, never drive the line high.
+    pub open_drain: bool = false
+    pub user: str = "blood-gpio"
+}
+
+pub linear struct Input {
+    name: str
+    watched: bool
+    fd: i32
+}
+
+pub linear struct Output {
+    name: str
+    fd: i32
+}
+
+/// The line changed.
+@derive(Copy, Eq, Show)
+pub struct Change {
+    /// Whether it is on now.
+    pub on: bool
+    /// When it happened, on the system's monotonic clock.
+    pub time_ns: u64
+    /// Counts the changes of this line from 1. A gap means that some were lost.
+    pub number: u32
+}
+
+/// Uses a line as an input.
+pub fn Chip.input(c: Chip, line: u32, options: InputOptions) -> Input needs { Kernel } fails { Error } {
+    let us = std.num.clamp(options.debounce.ns / 1000, 0, 1_000_000_000).to_u32()
+    let fd = c.take(line, line_request(line, options.user, input_flags(options), false, us))?
+    Input { name: c.describe(line), watched: options.watch != .Nothing, fd }
+}
+
+/// Uses a line as an output. Make sure that nothing else drives it, or the hardware may be damaged.
+pub fn Chip.output(c: Chip, line: u32, options: OutputOptions) -> Output needs { Kernel } fails { Error } {
+    let fd = c.take(line, line_request(line, options.user, output_flags(options), options.on, 0))?
+    Output { name: c.describe(line), fd }
+}
+
+/// Reads a line once without changing whether it is an input or an output.
+pub fn Chip.read(c: Chip, line: u32) -> bool needs { Kernel } fails { Error } {
+    let fd = c.take(line, line_request(line, "blood-gpio", 0, false, 0))?
+    defer release(fd)
+    get_value(fd) catch { std.os.Errno { code } => fail error_from(code, c.describe(line)) }
+}
+
+fn Chip.take(c: Chip, line: u32, move request: Block) -> i32 needs { Kernel } fails { Error } {
+    c.require(line)?
+    get_line(c.fd, move request) catch {
+        std.os.Errno { code } => {
+            if code != EBUSY { fail error_from(code, c.describe(line)) }
+            let info = c.info(line)?
+            fail Error { kind: .Busy, message: "${c.describe(line)} is in use by ${if info.user.is_empty() { "a driver" } else { info.user.clone() }}" }
+        },
+    }
+}
+
+priv fn input_flags(o: InputOptions) -> u64 {
+    let flags = FLAG_INPUT
+    if o.inverted { flags |= FLAG_ACTIVE_LOW }
+    flags |= match o.pull {
+        .Unchanged => 0,
+        .Up => FLAG_PULL_UP,
+        .Down => FLAG_PULL_DOWN,
+        .Off => FLAG_NO_PULL,
+    }
+    flags | match o.watch {
+        .Nothing => 0,
+        .TurningOn => FLAG_RISING,
+        .TurningOff => FLAG_FALLING,
+        .Both => FLAG_RISING | FLAG_FALLING,
+    }
+}
+
+priv fn output_flags(o: OutputOptions) -> u64 {
+    let flags = FLAG_OUTPUT
+    if o.inverted { flags |= FLAG_ACTIVE_LOW }
+    if o.open_drain { flags |= FLAG_OPEN_DRAIN }
+    flags
+}
+
+pub fn Input.is_on(i: Input) -> bool needs { Kernel } fails { Error } {
+    get_value(i.fd) catch { std.os.Errno { code } => fail error_from(code, i.name) }
+}
+
+/// Waits for the next watched change, at most for `limit`. Changes that happened since the last
+/// call are not lost. Needs `watch` in the options.
+pub fn Input.wait(i: Input, limit: std.time.Duration) -> Option<Change> needs { Kernel } fails { Error } {
+    if !i.watched { fail Error { kind: .Unsupported, message: "${i.name} is not watched, set `watch` in its options" } }
+    let entry = PollEntry { fd: i.fd, events: POLLIN, revents: 0 }
+    let ms = std.num.clamp(limit.ns / 1_000_000, 0, 2_000_000_000).to_i32()
+    try {
+        if Kernel.poll(mut entry, std.ffi.CNfds.from_u64(1), ms)? == 0 { return .None }
+        let bytes = [0u8 for _ in 0..EVENT_SIZE]
+        let count = Kernel.read(i.fd, mut bytes)?
+        parse_event(bytes.view_of()[0..std.num.max(count, 0).to_u64()])
+    } catch {
+        std.os.Errno { code } => {
+            // A signal ended the wait early.
+            if code == EINTR { return .None }
+            fail error_from(code, i.name)
+        },
+    }
+}
+
+/// Gives the line back.
+pub fn Input.close(move i: Input) needs { Kernel } {
+    let Input { fd, .. } = move i
+    release(fd)
+}
+
+pub fn Output.set(o: Output, on: bool) needs { Kernel } fails { Error } {
+    set_value(o.fd, on) catch { std.os.Errno { code } => fail error_from(code, o.name) }
+}
+
+/// What was set last, or for an open-drain output what the line really is.
+pub fn Output.is_on(o: Output) -> bool needs { Kernel } fails { Error } {
+    get_value(o.fd) catch { std.os.Errno { code } => fail error_from(code, o.name) }
+}
+
+/// Gives the line back. Whether it keeps its state depends on the hardware, so switch it off first
+/// if that matters.
+pub fn Output.close(move o: Output) needs { Kernel } {
+    let Output { fd, .. } = move o
+    release(fd)
+}

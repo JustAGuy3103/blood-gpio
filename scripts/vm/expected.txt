@@ -1,0 +1,69 @@
+--- no chip
+gpio: this computer has no GPIO chip
+exit 1
+--- list
+gpiochip0  test-chip  8 lines
+  0  input
+  1  input
+  2  input
+  3  BUTTON  input
+  4  input
+  5  output  in use by status-led
+  6  input
+  7  input
+exit 0
+--- read
+off
+exit 0
+on
+exit 0
+on
+exit 0
+--- set
+voltage 1
+  1  output  in use by blood-gpio
+gpio: gpiochip0 line 1 is in use by blood-gpio
+exit 2
+gpio: gpiochip0 line 1 is in use by blood-gpio
+exit 2
+exit 0
+  1  output
+inverted voltage 1
+--- blink
+1
+0
+1
+0
+exit 0
+--- watch
+off
+on
+off
+on
+exit 0
+--- watch inverted, with a pull-up
+off
+voltage 1
+on
+off
+exit 0
+--- debounce
+exit 0
+off
+glitch over
+on
+--- problems
+gpio: gpiochip0 line 5 is in use by status-led
+exit 2
+gpio: gpiochip0 has no line 8, only 8 lines from 0
+exit 2
+gpio: gpiochip0 has no line called NOTHING
+exit 2
+gpio: /dev/gpiochip9: this is no GPIO chip
+exit 2
+gpio: /dev/null: this is no GPIO chip
+exit 2
+gpio: the state is on or off, not maybe
+exit 2
+gpio: /dev/gpiochip0: this user must not use it, on most boards the group gpio may
+exit 2
