@@ -81,6 +81,7 @@ build/gpio watch gpiochip0 GPIO27 --pull up --inverted --debounce 5
 | Kernel numbers, structures, system calls | `lib/kernel.blood` |
 | Error kinds and their texts | `lib/error.blood` |
 | Commands and options of the program | `cli/main.blood` |
+| A new version | `version` in both `package.blood` files and in `cli/main.blood`, `--tag` in this file, and an entry in `CHANGELOG.md` |
 | Blood version | `toolchain` in `workspace.blood` |
 
 ## Tests
@@ -93,6 +94,10 @@ scripts/test-vm.sh
 The second command starts a small virtual machine with QEMU, gives it a simulated GPIO chip and compares what the
 program and the chip report. It runs in about half a minute, needs no root rights and does not touch the pins of
 your computer.
+
+## Changes
+
+[CHANGELOG.md](CHANGELOG.md) lists what changed in each version and what does not work.
 
 ## License
 
